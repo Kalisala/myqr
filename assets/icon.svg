@@ -1,0 +1,49 @@
+<svg width="256" height="256" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="14" y1="6" x2="114" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e2230"/>
+      <stop offset="100%" stop-color="#11131c"/>
+    </linearGradient>
+    <linearGradient id="scanGlow" x1="64" y1="44" x2="64" y2="84" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7aa2f7" stop-opacity="0.0"/>
+      <stop offset="50%" stop-color="#7aa2f7" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#9ece6a" stop-opacity="0.0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer rounded squircle (shared MyMD / MyMagni / MyVM / MySVG / MyBlocks family frame) -->
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bg)" stroke="#343b52" stroke-width="2.5"/>
+
+  <!-- Subtle atmospheric scan glow in center -->
+  <rect x="20" y="44" width="88" height="40" rx="12" fill="url(#scanGlow)"/>
+
+  <!-- Top & bottom QR timing modules -->
+  <rect x="59.5" y="21" width="9" height="9" rx="2.5" fill="#5c6a99" fill-opacity="0.75"/>
+  <rect x="59.5" y="98" width="9" height="9" rx="2.5" fill="#5c6a99" fill-opacity="0.75"/>
+
+  <!-- Top-left QR finder pattern -->
+  <rect x="19" y="19" width="24" height="24" rx="5.5" stroke="#7aa2f7" stroke-width="5.2"/>
+  <rect x="27" y="27" width="8" height="8" rx="2" fill="#7aa2f7"/>
+
+  <!-- Top-right QR finder pattern -->
+  <rect x="85" y="19" width="24" height="24" rx="5.5" stroke="#7aa2f7" stroke-width="5.2"/>
+  <rect x="93" y="27" width="8" height="8" rx="2" fill="#7aa2f7"/>
+
+  <!-- Bottom-left QR finder pattern -->
+  <rect x="19" y="85" width="24" height="24" rx="5.5" stroke="#7aa2f7" stroke-width="5.2"/>
+  <rect x="27" y="93" width="8" height="8" rx="2" fill="#7aa2f7"/>
+
+  <!-- Bottom-right QR data modules (green + purple decoded accent, crisp spacing) -->
+  <rect x="85" y="85" width="10" height="10" rx="2.5" fill="#bb9af7"/>
+  <rect x="99" y="85" width="10" height="10" rx="2.5" fill="#9ece6a"/>
+  <rect x="85" y="99" width="10" height="10" rx="2.5" fill="#9ece6a"/>
+  <rect x="99" y="99" width="10" height="10" rx="2.5" fill="#5c6a99"/>
+
+  <!-- Left & right emerald scanline ticks framing the centerpiece -->
+  <line x1="20" y1="64" x2="34" y2="64" stroke="#9ece6a" stroke-width="5.5" stroke-linecap="round"/>
+  <line x1="94" y1="64" x2="108" y2="64" stroke="#9ece6a" stroke-width="5.5" stroke-linecap="round"/>
+
+  <!-- Center crisp white M (shared family centerpiece) -->
+  <path d="M46 80 V48 L64 67 L82 48 V80"
+        stroke="#edf2f7" stroke-width="9.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

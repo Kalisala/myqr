@@ -1,0 +1,13 @@
+{
+  "name": "Pixel Cat Paw",
+  "mode": "nine_slice",
+  "slice": [6, 6, 6, 6],
+  "aperture": [15, 15, 15, 15],
+  "pixelated": true,
+  "pixel_scale": 3.0,
+  "accent": "#F472B6",
+  "prop_file": "paw.png",
+  "prop_anchor": "bottom_right",
+  "prop_scale": 3.0,
+  "prop_offset": [-4, -4]
+}
