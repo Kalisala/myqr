@@ -5,6 +5,10 @@ Position the resizable see-through scan frame over any barcode on your screen to
 
 ## Features
 
+- **Built-in QR Code Generator (`Make` / `G`)**:
+  - Toggle **`Make`** in the hover pill (or press `G`) to turn the magnifying glass lens itself into a crisp, phone-scannable QR code display (`TextureOptions::NEAREST`, EC level `M`, strict 4-module white quiet zone) while typing in the unfolded bottom card.
+  - Supports **Text / URL** (with 1-click **Paste**) and **Wi-Fi** (`WPA/WPA2`, `WEP`, `Open`, `Hidden SSID`), plus native Windows **Copy Image** (`CF_DIB`) and **Save PNG** (`512+ px`).
+  - Automatically pauses live scanning while generating and restores your prior state when you press `Esc` or click **`Scan`**.
 - **Fun built-in & swappable frames**:
   - Default **Pixel Magnifier** (chunky pixel-art metallic/brass magnifying glass rim with glass glints, reactive status gem, and a pixelated hand gripping the handle) plus **Classic Reticle** — both compiled right into the binary so `myqr.exe` works standalone with zero external files.
   - Drop custom transparent-center `.png` files or folder packs (`frame.png` + optional `frame.json` & corner prop PNG) into `frames/` next to `myqr.exe` (or in the working directory), then pick them live from the top-bar **`Frame`** menu (`Reload` / `Open Folder`).
@@ -34,9 +38,10 @@ Position the resizable see-through scan frame over any barcode on your screen to
 | Drag top bar or inside viewfinder | Move scan frame |
 | Drag any edge or corner | Resize scan frame |
 | Drag divider above result panel | Resize viewfinder vs. details panel |
+| `G` | Toggle QR Code Generator (`Make`) |
 | `Space` | Pause / Resume live scanning |
 | `C` | Copy raw decoded payload |
-| `Esc` | Clear current result |
+| `Esc` | Exit generator / clear current result |
 
 ## Build & Run (Single Standalone `.exe`)
 

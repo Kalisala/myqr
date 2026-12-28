@@ -12,12 +12,14 @@ use std::path::{Path, PathBuf};
 const ACCENT_CYAN: Color32 = Color32::from_rgb(56, 189, 248);
 const ACCENT_EMERALD: Color32 = Color32::from_rgb(34, 197, 94);
 const ACCENT_AMBER: Color32 = Color32::from_rgb(245, 158, 11);
+const ACCENT_VIOLET: Color32 = Color32::from_rgb(187, 154, 247);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameVisualState {
     Scanning,
     Locked,
     Paused,
+    Generating,
 }
 
 impl FrameVisualState {
@@ -26,6 +28,7 @@ impl FrameVisualState {
             Self::Scanning => custom_idle.unwrap_or(ACCENT_CYAN),
             Self::Locked => ACCENT_EMERALD,
             Self::Paused => ACCENT_AMBER,
+            Self::Generating => ACCENT_VIOLET,
         }
     }
 }
@@ -1011,30 +1014,32 @@ fn emit_pixel_magnifier_blocks(
     );
 
     // --- Delicate Curved Glass Specular Glint hugging Top-Left Interior Curve ---
-    // Stays tightly inside the curved top-left arc so it never collides with the corner reticles.
-    let glint_hi = Color32::from_rgba_unmultiplied(255, 255, 255, 110);
-    let glint_soft = Color32::from_rgba_unmultiplied(200, 240, 255, 55);
-    for &(gx, gy, col) in &[
-        (6.0, 12.0, glint_soft),
-        (6.0, 11.0, glint_hi),
-        (7.0, 10.0, glint_hi),
-        (8.0, 9.0, glint_hi),
-        (9.0, 8.0, glint_hi),
-        (10.0, 7.0, glint_hi),
-        (11.0, 6.0, glint_hi),
-        (12.0, 6.0, glint_soft),
-        (8.0, 11.0, glint_soft),
-        (9.0, 10.0, glint_soft),
-        (10.0, 9.0, glint_soft),
-        (11.0, 8.0, glint_soft),
-    ] {
-        emit(
-            x0 + gx * px,
-            y0 + gy * px,
-            x0 + (gx + 1.0) * px,
-            y0 + (gy + 1.0) * px,
-            col,
-        );
+    // Hidden in Generating mode so nothing touches the QR quiet zone.
+    if state != FrameVisualState::Generating {
+        let glint_hi = Color32::from_rgba_unmultiplied(255, 255, 255, 110);
+        let glint_soft = Color32::from_rgba_unmultiplied(200, 240, 255, 55);
+        for &(gx, gy, col) in &[
+            (6.0, 12.0, glint_soft),
+            (6.0, 11.0, glint_hi),
+            (7.0, 10.0, glint_hi),
+            (8.0, 9.0, glint_hi),
+            (9.0, 8.0, glint_hi),
+            (10.0, 7.0, glint_hi),
+            (11.0, 6.0, glint_hi),
+            (12.0, 6.0, glint_soft),
+            (8.0, 11.0, glint_soft),
+            (9.0, 10.0, glint_soft),
+            (10.0, 9.0, glint_soft),
+            (11.0, 8.0, glint_soft),
+        ] {
+            emit(
+                x0 + gx * px,
+                y0 + gy * px,
+                x0 + (gx + 1.0) * px,
+                y0 + (gy + 1.0) * px,
+                col,
+            );
+        }
     }
 
     // --- Top-Center Status Jewel (10x5 px) inset smoothly into the top rim ---
@@ -1081,9 +1086,14 @@ fn emit_pixel_magnifier_blocks(
     );
 
     // --- Pixel-Stepped Inner Corner Reticles (strictly on the `px` grid!) ---
+    // Hidden in Generating mode so the QR code card has a clean quiet zone.
+    if state == FrameVisualState::Generating {
+        return;
+    }
+
     // Subtle translucent cyan while scanning; vivid emerald + 220ms pulse when newly locked!
     let (ret_col, pulse_col) = match state {
-        FrameVisualState::Scanning => (
+        FrameVisualState::Scanning | FrameVisualState::Generating => (
             Color32::from_rgba_unmultiplied(56, 189, 248, 120),
             None,
         ),

@@ -4,9 +4,11 @@ use crate::capture::{self, CaptureBackend, CaptureOutcome, CaptureRect, ScreenCa
 use crate::decoder::{BarcodeDecoder, DecodedBarcode, ScanMode};
 use crate::frames::{FrameLibrary, FrameVisualState};
 use crate::meaning::{MeaningCategory, QuickAction};
+use crate::qrgen::{self, GeneratedQr, QrPreset, WifiSecurity};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Pos2, Rect,
-    ResizeDirection, RichText, Sense, Stroke, StrokeKind, Vec2, ViewportCommand, WindowLevel,
+    ResizeDirection, RichText, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2,
+    ViewportCommand, WindowLevel,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::VecDeque;
@@ -34,6 +36,7 @@ const ACCENT_CYAN: Color32 = Color32::from_rgb(56, 189, 248); // #38BDF8
 const ACCENT_EMERALD: Color32 = Color32::from_rgb(34, 197, 94); // #22C55E
 const ACCENT_AMBER: Color32 = Color32::from_rgb(245, 158, 11); // #F59E0B
 const ACCENT_ROSE: Color32 = Color32::from_rgb(251, 113, 133); // #FB7185
+const ACCENT_VIOLET: Color32 = Color32::from_rgb(187, 154, 247); // #BB9AF7
 
 const LOCK_PULSE_DURATION_SECS: f32 = 0.22;
 
@@ -112,6 +115,20 @@ pub struct MyQrApp {
     last_window_size: Vec2,
     last_resize_at: Option<Instant>,
 
+    // QR Code Generator state (reuses lens + detached bottom card with zero extra windows)
+    show_generator: bool,
+    gen_preset: QrPreset,
+    gen_text: String,
+    gen_wifi_ssid: String,
+    gen_wifi_pass: String,
+    gen_wifi_sec: WifiSecurity,
+    gen_wifi_hidden: bool,
+    gen_wifi_show_pass: bool,
+    gen_last_payload: String,
+    gen_qr: Option<GeneratedQr>,
+    gen_qr_tex: Option<TextureHandle>,
+    gen_error: Option<String>,
+
     // Brief UI feedback toast
     toast: Option<(String, Instant)>,
 }
@@ -170,6 +187,18 @@ impl MyQrApp {
             controls_pinned: false,
             last_window_size: Vec2::new(380.0, 380.0),
             last_resize_at: None,
+            show_generator: false,
+            gen_preset: QrPreset::TextUrl,
+            gen_text: String::new(),
+            gen_wifi_ssid: String::new(),
+            gen_wifi_pass: String::new(),
+            gen_wifi_sec: WifiSecurity::Wpa,
+            gen_wifi_hidden: false,
+            gen_wifi_show_pass: false,
+            gen_last_payload: String::new(),
+            gen_qr: None,
+            gen_qr_tex: None,
+            gen_error: None,
             toast: None,
         }
     }
@@ -212,17 +241,92 @@ impl MyQrApp {
         }
     }
 
-    fn toggle_pause(&mut self) {
-        self.paused = !self.paused;
-        self.clear_live_overlay();
+    fn sync_worker_pause(&mut self) {
+        let effective_paused = self.paused || self.show_generator;
         let generation = self.bump_generation();
         if let Ok(mut target) = self.shared_target.lock() {
-            target.paused = self.paused;
+            target.paused = effective_paused;
             target.generation = generation;
-            if !self.paused {
+            if !effective_paused {
                 target.force_rescan = true;
             }
         }
+    }
+
+    fn toggle_pause(&mut self) {
+        self.paused = !self.paused;
+        self.clear_live_overlay();
+        self.sync_worker_pause();
+    }
+
+    fn set_generator_open(&mut self, open: bool) {
+        if self.show_generator == open {
+            return;
+        }
+        self.show_generator = open;
+        if open {
+            self.show_history = false;
+            self.show_frame_picker = false;
+            self.show_panel = true;
+            self.clear_live_overlay();
+        }
+        // Implicitly pause scanner while generating, then restore prior pause state on exit.
+        self.sync_worker_pause();
+    }
+
+    fn current_generator_payload(&self) -> String {
+        match self.gen_preset {
+            QrPreset::TextUrl => self.gen_text.trim().to_string(),
+            QrPreset::Wifi => qrgen::format_wifi_payload(
+                &self.gen_wifi_ssid,
+                &self.gen_wifi_pass,
+                self.gen_wifi_sec,
+                self.gen_wifi_hidden,
+            ),
+        }
+    }
+
+    fn refresh_generated_qr(&mut self, ctx: &egui::Context) {
+        let payload = self.current_generator_payload();
+        if payload == self.gen_last_payload {
+            return;
+        }
+        self.gen_last_payload = payload.clone();
+        if payload.is_empty() {
+            self.gen_qr = None;
+            self.gen_qr_tex = None;
+            self.gen_error = None;
+            return;
+        }
+        match qrgen::encode_qr(&payload) {
+            Ok(qr) => {
+                let img = qr.to_preview_color_image();
+                let tex = ctx.load_texture("myqr_generated_qr", img, TextureOptions::NEAREST);
+                self.gen_qr = Some(qr);
+                self.gen_qr_tex = Some(tex);
+                self.gen_error = None;
+            }
+            Err(err) => {
+                self.gen_qr = None;
+                self.gen_qr_tex = None;
+                self.gen_error = Some(err);
+            }
+        }
+    }
+
+    fn clear_generator_inputs(&mut self) {
+        match self.gen_preset {
+            QrPreset::TextUrl => self.gen_text.clear(),
+            QrPreset::Wifi => {
+                self.gen_wifi_ssid.clear();
+                self.gen_wifi_pass.clear();
+                self.gen_wifi_hidden = false;
+            }
+        }
+        self.gen_last_payload.clear();
+        self.gen_qr = None;
+        self.gen_qr_tex = None;
+        self.gen_error = None;
     }
 
     fn clear_displayed(&mut self) {
@@ -266,7 +370,7 @@ impl MyQrApp {
         self.capture_backend = ev.backend;
         self.capture_error = ev.error;
 
-        if self.paused {
+        if self.paused || self.show_generator {
             return;
         }
 
@@ -353,19 +457,30 @@ impl MyQrApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
-            return;
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::Space)) {
-            self.toggle_pause();
-        }
+        // Esc works even when a TextEdit has focus (exits generator/popovers cleanly).
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.show_frame_picker {
                 self.show_frame_picker = false;
+            } else if self.show_generator {
+                self.set_generator_open(false);
             } else if self.controls_pinned {
                 self.controls_pinned = false;
             } else {
                 self.clear_displayed();
+            }
+            return;
+        }
+
+        // Gate single-key scanner hotkeys strictly when no TextEdit has focus.
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::G) && !i.modifiers.any()) {
+            self.set_generator_open(!self.show_generator);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+            if !self.show_generator {
+                self.toggle_pause();
             }
         }
         if ctx.input(|i| i.key_pressed(egui::Key::C) && !i.modifiers.any()) {
@@ -435,10 +550,11 @@ impl MyQrApp {
     }
 
     fn wants_result_card(&self) -> bool {
-        self.show_panel
-            && (!self.displayed_barcodes.is_empty()
-                || (self.show_history && !self.history.is_empty())
-                || self.capture_error.is_some())
+        self.show_generator
+            || (self.show_panel
+                && (!self.displayed_barcodes.is_empty()
+                    || (self.show_history && !self.history.is_empty())
+                    || self.capture_error.is_some()))
     }
 
     /// Seamlessly unfold or tuck the window height when the floating result card appears/closes,
@@ -491,6 +607,8 @@ impl MyQrApp {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
 
+        // Do NOT force-keep the hover pill open during show_generator so the QR's
+        // top quiet zone stays 100% unobstructed unless the user hovers the top edge.
         hover_top || recent_hover || self.show_frame_picker || self.paused || self.controls_pinned
     }
 
@@ -520,7 +638,9 @@ impl MyQrApp {
                             ui.set_min_height(24.0);
                             ui.spacing_mut().item_spacing.x = if compact { 4.0 } else { 5.0 };
 
-                            let (dot_color, status_tip, pulse_dot) = if self.paused {
+                            let (dot_color, status_tip, pulse_dot) = if self.show_generator {
+                                (ACCENT_VIOLET, "QR Generator active (Esc to scan)", false)
+                            } else if self.paused {
                                 (ACCENT_AMBER, "Scanning paused (Space)", false)
                             } else if self.is_live_match {
                                 (ACCENT_EMERALD, "Barcode locked live", true)
@@ -556,6 +676,19 @@ impl MyQrApp {
                             .clicked()
                             {
                                 self.cycle_scan_mode();
+                            }
+
+                            if pill_toggle_button(
+                                ui,
+                                "Make",
+                                "Generate a QR code (G)",
+                                self.show_generator,
+                                ACCENT_VIOLET,
+                                compact,
+                            )
+                            .clicked()
+                            {
+                                self.set_generator_open(!self.show_generator);
                             }
 
                             let pause_lbl = pause_button_label(self.paused, compact);
@@ -603,6 +736,7 @@ impl MyQrApp {
                                 )
                                 .clicked()
                                 {
+                                    self.set_generator_open(false);
                                     self.show_panel = true;
                                     self.show_history = !self.show_history;
                                 }
@@ -656,7 +790,21 @@ impl MyQrApp {
             .inner_margin(Margin::symmetric(12, 10))
             .stroke(Stroke::new(1.0, BORDER_STRONG));
 
-        if self.displayed_barcodes.is_empty() {
+        if self.show_generator {
+            let max_panel_h = (screen_height * 0.58).max(200.0);
+            let min_panel_h = 185.0_f32.min(max_panel_h);
+            let default_panel_h = 240.0_f32.clamp(min_panel_h, max_panel_h);
+            egui::Panel::bottom("myqr_results_active")
+                .resizable(true)
+                .default_size(default_panel_h)
+                .min_size(min_panel_h)
+                .max_size(max_panel_h)
+                .frame(panel_frame)
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    self.render_generator_card(ui, ctx);
+                });
+        } else if self.displayed_barcodes.is_empty() {
             let max_h = (screen_height * 0.55).max(160.0);
             let min_h = 140.0_f32.min(max_h);
             let default_h = 220.0_f32.clamp(min_h, max_h);
@@ -690,6 +838,355 @@ impl MyQrApp {
                     }
                     self.render_decoded_results(ui, ctx);
                 });
+        }
+    }
+
+    fn render_generator_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let toast = self.active_toast_text(ctx);
+        let has_qr = self.gen_qr.is_some();
+
+        // 1. Pinned Footer Panel (reuses exact results-card footer anatomy)
+        egui::Panel::bottom("myqr_results_footer")
+            .frame(Frame::new().inner_margin(Margin {
+                left: 0,
+                right: 0,
+                top: 6,
+                bottom: 0,
+            }))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                let div_rect = ui.available_rect_before_wrap();
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(div_rect.min.x, div_rect.min.y - 4.0),
+                        Pos2::new(div_rect.max.x, div_rect.min.y - 4.0),
+                    ],
+                    Stroke::new(1.0, BORDER_SUBTLE.gamma_multiply(0.75)),
+                );
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+
+                    // Primary CTA: Copy crisp 512px QR bitmap to Windows clipboard
+                    let copy_btn = egui::Button::new(
+                        RichText::new("Copy Image")
+                            .strong()
+                            .size(12.0)
+                            .color(if has_qr {
+                                Color32::from_rgb(10, 14, 22)
+                            } else {
+                                TEXT_MUTED
+                            }),
+                    )
+                    .fill(if has_qr { ACCENT_CYAN } else { BG_SUBTLE })
+                    .corner_radius(CornerRadius::same(6))
+                    .min_size(Vec2::new(0.0, 24.0));
+                    if ui
+                        .add_enabled(has_qr, copy_btn)
+                        .on_hover_text("Copy crisp QR image to clipboard")
+                        .clicked()
+                    {
+                        if let Some(qr) = &self.gen_qr {
+                            match qrgen::copy_qr_image_to_clipboard(qr) {
+                                Ok(()) => self.set_toast("Copied image!"),
+                                Err(err) => self.set_toast(err),
+                            }
+                        }
+                    }
+
+                    // Secondary: Save high-resolution PNG via native Windows Save dialog
+                    if ui
+                        .add_enabled_ui(has_qr, |ui| {
+                            footer_pill_button(ui, "Save PNG", false, None)
+                                .on_hover_text("Export high-res PNG image")
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        if let Some(qr) = self.gen_qr.clone() {
+                            match qrgen::save_qr_png_with_dialog(&qr, self.hwnd) {
+                                Ok(Some(path)) => {
+                                    let fname = path
+                                        .file_name()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("PNG");
+                                    self.set_toast(format!("Saved {fname}"));
+                                }
+                                Ok(None) => {}
+                                Err(err) => self.set_toast(err),
+                            }
+                        }
+                    }
+
+                    if footer_pill_button(ui, "Clear", false, None).clicked() {
+                        self.clear_generator_inputs();
+                    }
+
+                    if footer_pill_button(ui, "Scan (Esc)", false, Some(ACCENT_VIOLET))
+                        .on_hover_text("Return to live screen scanning")
+                        .clicked()
+                    {
+                        self.set_generator_open(false);
+                    }
+                });
+            });
+
+        // 2. Header + Preset Input Body
+        egui::CentralPanel::default()
+            .frame(Frame::NONE)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    pill_badge(ui, "QR Generator", ACCENT_VIOLET);
+                    if let Some(msg) = &toast {
+                        pill_badge(ui, msg, ACCENT_EMERALD);
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for preset in [QrPreset::Wifi, QrPreset::TextUrl] {
+                            let active = self.gen_preset == preset;
+                            if footer_pill_button(
+                                ui,
+                                preset.label(),
+                                active,
+                                Some(ACCENT_VIOLET),
+                            )
+                            .clicked()
+                            {
+                                self.gen_preset = preset;
+                            }
+                        }
+                    });
+                });
+
+                ui.add_space(7.0);
+
+                egui::ScrollArea::vertical()
+                    .id_salt("qrgen_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        Frame::new()
+                            .fill(BG_CARD)
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(11, 9))
+                            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                match self.gen_preset {
+                                    QrPreset::TextUrl => self.render_gen_text_inputs(ui),
+                                    QrPreset::Wifi => self.render_gen_wifi_inputs(ui),
+                                }
+                            });
+                    });
+            });
+    }
+
+    fn render_gen_text_inputs(&mut self, ui: &mut egui::Ui) {
+        Frame::new()
+            .fill(BG_INSET)
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(8, 6))
+            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.gen_text)
+                        .hint_text("Type or paste text, URL, or code...")
+                        .font(FontId::proportional(12.5))
+                        .text_color(TEXT_PRIMARY)
+                        .frame(Frame::NONE)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+            });
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let bytes = self.gen_text.trim().len();
+            let count_color = if bytes > 2331 { ACCENT_AMBER } else { TEXT_MUTED };
+            let meta = if let Some(qr) = &self.gen_qr {
+                format!("{bytes} bytes • {}×{} modules (EC M)", qr.matrix_size, qr.matrix_size)
+            } else {
+                format!("{bytes} / 2331 bytes")
+            };
+            ui.label(RichText::new(meta).size(11.0).color(count_color));
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if inline_row_button(ui, "Paste")
+                    .on_hover_text("Paste text from clipboard")
+                    .clicked()
+                {
+                    if let Some(clip) = qrgen::read_clipboard_text() {
+                        if !clip.is_empty() {
+                            self.gen_text = clip;
+                            self.set_toast("Pasted!");
+                        }
+                    } else {
+                        self.set_toast("Clipboard has no text");
+                    }
+                }
+            });
+        });
+    }
+
+    fn render_gen_wifi_inputs(&mut self, ui: &mut egui::Ui) {
+        let label_w = 68.0;
+
+        // Row 1: Network (SSID)
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                Vec2::new(label_w, 22.0),
+                egui::Label::new(RichText::new("Network").size(12.0).color(TEXT_MUTED)),
+            );
+            Frame::new()
+                .fill(BG_INSET)
+                .corner_radius(CornerRadius::same(5))
+                .inner_margin(Margin::symmetric(7, 3))
+                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.gen_wifi_ssid)
+                            .hint_text("Wi-Fi SSID")
+                            .font(FontId::proportional(12.0))
+                            .text_color(TEXT_PRIMARY)
+                            .frame(Frame::NONE)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+        });
+
+        ui.add_space(5.0);
+
+        // Row 2: Password (disabled when Open)
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                Vec2::new(label_w, 22.0),
+                egui::Label::new(RichText::new("Password").size(12.0).color(TEXT_MUTED)),
+            );
+            let is_open = self.gen_wifi_sec == WifiSecurity::Open;
+            let field_w = (ui.available_width() - 48.0).max(100.0);
+            ui.add_enabled_ui(!is_open, |ui| {
+                Frame::new()
+                    .fill(BG_INSET)
+                    .corner_radius(CornerRadius::same(5))
+                    .inner_margin(Margin::symmetric(7, 3))
+                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.gen_wifi_pass)
+                                .hint_text(if is_open { "No password" } else { "Wi-Fi password" })
+                                .password(!self.gen_wifi_show_pass)
+                                .font(FontId::proportional(12.0))
+                                .text_color(TEXT_PRIMARY)
+                                .frame(Frame::NONE)
+                                .desired_width(field_w),
+                        );
+                    });
+            });
+            let eye = if self.gen_wifi_show_pass { "Hide" } else { "Show" };
+            if ui
+                .add_enabled_ui(!is_open, |ui| inline_row_button(ui, eye))
+                .inner
+                .clicked()
+            {
+                self.gen_wifi_show_pass = !self.gen_wifi_show_pass;
+            }
+        });
+
+        ui.add_space(6.0);
+
+        // Row 3: Security cycle pill + Hidden toggle
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                Vec2::new(label_w, 22.0),
+                egui::Label::new(RichText::new("Security").size(12.0).color(TEXT_MUTED)),
+            );
+            if inline_row_button(ui, self.gen_wifi_sec.label())
+                .on_hover_text("Click to cycle WPA/WPA2, WEP, or Open")
+                .clicked()
+            {
+                self.gen_wifi_sec = self.gen_wifi_sec.next();
+            }
+            ui.add_space(8.0);
+            ui.checkbox(
+                &mut self.gen_wifi_hidden,
+                RichText::new("Hidden SSID").size(11.5).color(TEXT_SECONDARY),
+            );
+        });
+    }
+
+    /// Paint the generated QR code cleanly inside the magnifier's clear `capture_aperture`.
+    fn paint_generated_qr_in_lens(&self, painter: &egui::Painter, aperture: Rect) {
+        if aperture.width() < 48.0 || aperture.height() < 48.0 {
+            return;
+        }
+
+        if let (Some(qr), Some(tex)) = (&self.gen_qr, &self.gen_qr_tex) {
+            let pad = 10.0_f32;
+            let avail = (aperture.width().min(aperture.height()) - pad * 2.0).max(40.0);
+            let total_mods = qr.total_modules() as f32;
+            // Snap to integer pixel-per-module size when it fills >= 65% of the lens for maximum crispness.
+            let mod_px = (avail / total_mods).floor().max(1.0);
+            let snapped = mod_px * total_mods;
+            let qr_side = if snapped >= avail * 0.68 { snapped } else { avail };
+
+            let card_side = (qr_side + 8.0).min(aperture.width().min(aperture.height()) - 8.0);
+            let center = aperture.center();
+            let card_rect = Rect::from_center_size(center, Vec2::splat(card_side));
+            let qr_rect = Rect::from_center_size(center, Vec2::splat(qr_side.min(card_side - 6.0)));
+
+            // Pure white rounded card ensures phone cameras see an unobstructed quiet zone.
+            painter.rect_filled(card_rect, CornerRadius::same(10), Color32::WHITE);
+            painter.rect_stroke(
+                card_rect,
+                CornerRadius::same(10),
+                Stroke::new(1.0, BORDER_SUBTLE),
+                StrokeKind::Inside,
+            );
+            painter.image(
+                tex.id(),
+                qr_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else if let Some(err) = &self.gen_error {
+            let galley = painter.layout(
+                err.clone(),
+                FontId::proportional(12.0),
+                TEXT_WARN,
+                (aperture.width() - 36.0).max(120.0),
+            );
+            let pill_size = galley.size() + Vec2::new(22.0, 14.0);
+            let pill_rect = Rect::from_center_size(aperture.center(), pill_size);
+            painter.rect_filled(
+                pill_rect,
+                CornerRadius::same(8),
+                Color32::from_rgba_unmultiplied(16, 20, 30, 236),
+            );
+            painter.rect_stroke(
+                pill_rect,
+                CornerRadius::same(8),
+                Stroke::new(1.0, ACCENT_AMBER),
+                StrokeKind::Inside,
+            );
+            painter.galley(pill_rect.min + Vec2::new(11.0, 7.0), galley, TEXT_WARN);
+        } else {
+            let hint = "Type or paste below to generate a QR".to_string();
+            let galley = painter.layout_no_wrap(hint, FontId::proportional(12.0), TEXT_SECONDARY);
+            let pill_size = galley.size() + Vec2::new(22.0, 12.0);
+            let pill_rect = Rect::from_center_size(aperture.center(), pill_size);
+            painter.rect_filled(
+                pill_rect,
+                CornerRadius::same(8),
+                Color32::from_rgba_unmultiplied(16, 20, 30, 224),
+            );
+            painter.rect_stroke(
+                pill_rect,
+                CornerRadius::same(8),
+                Stroke::new(1.0, BORDER_SUBTLE),
+                StrokeKind::Inside,
+            );
+            painter.galley(pill_rect.min + Vec2::new(11.0, 6.0), galley, TEXT_SECONDARY);
         }
     }
 
@@ -1384,7 +1881,13 @@ impl MyQrApp {
 
                 let painter = ui.painter();
 
-                let visual_state = if self.paused {
+                if self.show_generator {
+                    self.refresh_generated_qr(ctx);
+                }
+
+                let visual_state = if self.show_generator {
+                    FrameVisualState::Generating
+                } else if self.paused {
                     FrameVisualState::Paused
                 } else if self.is_live_match {
                     FrameVisualState::Locked
@@ -1401,7 +1904,9 @@ impl MyQrApp {
                     lock_pulse,
                 );
 
-                if !self.paused && !self.live_barcodes.is_empty() {
+                if self.show_generator {
+                    self.paint_generated_qr_in_lens(painter, capture_aperture);
+                } else if !self.paused && !self.live_barcodes.is_empty() {
                     for (idx, b) in self.live_barcodes.iter().enumerate() {
                         paint_barcode_overlay(painter, capture_aperture, b, idx == self.selected_idx);
                     }
@@ -1419,7 +1924,15 @@ impl MyQrApp {
                 if show_hud || recently_resized || self.paused {
                     let (pw, ph) = self.last_viewfinder_px;
                     let backend = self.capture_backend.label();
-                    let hud_text = if self.paused {
+                    let hud_text = if self.show_generator {
+                        match &self.gen_qr {
+                            Some(qr) => format!(
+                                "QR {}×{} • EC M • Drag lens to position",
+                                qr.matrix_size, qr.matrix_size
+                            ),
+                            None => "QR Generator • Esc to scan".to_string(),
+                        }
+                    } else if self.paused {
                         "Paused • Space to resume".to_string()
                     } else if pw > 0 && ph > 0 {
                         format!("{backend} • {pw}×{ph} px • {:.1} ms", self.last_scan_ms)

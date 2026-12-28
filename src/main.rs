@@ -5,6 +5,7 @@ mod capture;
 mod decoder;
 mod frames;
 mod meaning;
+mod qrgen;
 
 use app::MyQrApp;
 use eframe::egui;
